@@ -16,7 +16,7 @@ if ((await stat(target)).isDirectory()) {
 }
 const extension = resolve(process.argv[3] ?? fileURLToPath(new URL("./fixtures/host-extension.ts", import.meta.url)));
 
-async function runScenario(mode, stop = "") {
+async function runScenario(mode, stop = "", errorMessage = "fixture deliberate failure") {
   const root = await mkdtemp(join(tmpdir(), "pvp-compat-"));
   const requests = [];
   const server = createServer(async (req, res) => {
@@ -26,7 +26,7 @@ async function runScenario(mode, stop = "") {
       requests.push(JSON.parse(raw));
       if (requests.length <= 3) {
         res.writeHead(400, { "content-type": "application/json" });
-        res.end(JSON.stringify({ error: { message: "fixture deliberate failure", type: "invalid_request_error" } }));
+        res.end(JSON.stringify({ error: { message: errorMessage, type: "invalid_request_error" } }));
         return;
       }
       res.writeHead(200, { "content-type": "text/event-stream" });
@@ -50,7 +50,7 @@ async function runScenario(mode, stop = "") {
     try {
       code = await new Promise((resolve, reject) => { child.once("error", reject); child.once("close", resolve); });
     } finally { clearTimeout(timer); }
-    console.log(JSON.stringify({ cli, mode, stop, pid: child.pid, code, requests: requests.length, stdout, stderr }));
+    console.log(JSON.stringify({ cli, mode, stop, errorMessage, pid: child.pid, code, requests: requests.length, stdout, stderr }));
     assert.equal(timedOut, false, "CLI did not settle within 30s");
     assert.match(stderr, new RegExp(`PVP_TEST PVP ${mode.toUpperCase()}`), "real /pvp handler must run");
     if (stop || mode === "off") {
@@ -75,4 +75,6 @@ async function runScenario(mode, stop = "") {
 for (const [mode, stop] of [["1", ""], ["on", ""], ["off", ""], ["on", "abort"], ["on", "off"]]) {
   await runScenario(mode, stop);
 }
-console.log("PASS real CLI: /pvp 1 and /pvp on retries, off, abort, off after failure; clean request context; resources closed");
+await runScenario("on", "", "plugin_request_too_large");
+await runScenario("on", "", "request_too_large_extra");
+console.log("PASS real CLI: /pvp 1 and /pvp on retries, off, abort, off after failure, unrelated request_too_large codes; clean request context; resources closed");

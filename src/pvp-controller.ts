@@ -90,16 +90,17 @@ export const PVP_FORCE_RETRY_PATTERN = /stream\s+disconnected/i;
 export const PVP_CONTEXT_OVERFLOW_PATTERNS: RegExp[] = [
   /prompt (?:is )?too long/i,
   /prompt exceeds max length/i,
-  /request_too_large/i,
+  /\brequest_too_large\b/i,
   /input is too long for requested model/i,
   /exceeds the context window/i,
-  /exceeds (?:the )?(?:model'?s )?maximum context length/i,
+  /exceeds (?:the )?(?:model'?s )?maximum context length(?: of [\d,]+ tokens?|\s*\([\d,]+\))/i,
+  /context window exceeded/i,
   /input token count.*exceeds the maximum/i,
   /maximum prompt length is \d+/i,
   /reduce the length of the messages/i,
   /maximum context length is \d+ tokens/i,
   /exceeds (?:the )?maximum allowed input length of [\d,]+ tokens?/i,
-  /input \(\d+ tokens\) is longer than the model'?s context length/i,
+  /input \(\d+ tokens\) is longer than the model'?s context length \(\d+ tokens\)/i,
   /exceeds the limit of \d+/i,
   /exceeds the available context size/i,
   /greater than the context length/i,
@@ -113,7 +114,10 @@ export const PVP_CONTEXT_OVERFLOW_PATTERNS: RegExp[] = [
   /context[_ ]length[_ ]exceeded/i,
   /too many tokens/i,
   /token limit exceeded/i,
+  /^(?:[\w -]+ API error \(413\):|413(?:\s|:|$))/i,
 ];
+
+const PVP_CEREBRAS_BODYLESS_OVERFLOW_PATTERN = /^4(?:00|13)\s*(?:status code)?\s*\(no body\)/i;
 
 /**
  * Rate-limit / quota wording that also contains overflow-ish phrases
@@ -130,12 +134,16 @@ const PVP_NON_OVERFLOW_PATTERNS: RegExp[] = [
  * Such failures must fall through to Pi's compaction path, never to a retry.
  */
 export function isPvpContextOverflow(message: unknown): boolean {
-  const candidate = message as { stopReason?: unknown; errorMessage?: unknown } | undefined;
-  if (!candidate || candidate.stopReason !== "error") return false;
-  const errorMessage = typeof candidate.errorMessage === "string" ? candidate.errorMessage : "";
+  if (
+    !message || typeof message !== "object" ||
+    !("stopReason" in message) || message.stopReason !== "error" ||
+    !("errorMessage" in message) || typeof message.errorMessage !== "string"
+  ) return false;
+  const errorMessage = message.errorMessage;
   if (errorMessage.length === 0) return false;
   if (PVP_NON_OVERFLOW_PATTERNS.some((pattern) => pattern.test(errorMessage))) return false;
-  return PVP_CONTEXT_OVERFLOW_PATTERNS.some((pattern) => pattern.test(errorMessage));
+  return PVP_CONTEXT_OVERFLOW_PATTERNS.some((pattern) => pattern.test(errorMessage)) ||
+    ("provider" in message && message.provider === "cerebras" && PVP_CEREBRAS_BODYLESS_OVERFLOW_PATTERN.test(errorMessage));
 }
 
 export interface TurnEndResult {

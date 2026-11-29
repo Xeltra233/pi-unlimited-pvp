@@ -149,7 +149,7 @@ npm run build
 
 ## Pi 版本兼容
 
-0.2.2 已验证 Pi 0.84.2–0.87.1；0.2.3 起同时支持 Pi 1.x；0.2.4 修复 PVP 开启时自动压缩被跳过的问题。运行入口与失败回复处理方式按宿主版本自动选择：
+0.2.2 已验证 Pi 0.84.2–0.87.1；0.2.3 起同时支持 Pi 1.x；0.2.4 修复 PVP 开启时自动压缩被跳过的问题；0.2.5 对齐并验证 Pi 1.7.0（本次核对的 npm `latest`，宿主要求 Node.js >=22.19.0）。运行入口与失败回复处理方式按宿主版本自动选择：
 
 | Pi 版本 | 运行入口 | 失败回复处理 |
 | --- | --- | --- |
@@ -159,6 +159,7 @@ npm run build
 | 0.87.0、0.87.1 | `_runAgentPrompt` | 原生持久化上下文排除（`_omitRecoveryAttempt`） |
 | 1.0.4、1.1.0 | `_runAgentPrompt` | 原生持久化上下文排除 |
 | 1.2.0、1.3.0 | `_startRun(trigger, onStarted)` | 原生持久化上下文排除 |
+| 1.7.0 | `_startRun(trigger, onStarted)` | 原生持久化上下文排除；同步新版溢出判定 |
 
 Pi 1.2 起运行入口由 `_runAgentPrompt(messages)` 改为 `_startRun(trigger, onStarted)`。插件安装时优先包装 `_startRun`，旧宿主回退 `_runAgentPrompt`，只包装实际存在的一个，清理时恢复被替换的方法；两者都缺失才报 `incompatible Pi run lifecycle API`。1.0.4、1.2.0 的运行入口为源码静态确认，未单独运行真实 CLI；1.2.0 与 1.3.0 共用同一入口分支。
 
@@ -172,11 +173,15 @@ goal 场景（`test/retry-after-goal-abort-cli.mjs`）：扩展在 `agent_end` �
 
 看门狗门禁（`test/wake-guard-cli.mjs`）：真实 Pi CLI + 本地模型服务，四种监听器形态各跑一次 —— 未注册监听方（等价未安装 pi-wakeguard）、`resolve(true)`、`resolve(false)`、挂起后由 `ctx.abort()` 取消。断言分别落在「与门禁前完全一致的 3 次重试」「门禁真被调用且模型四字段正确」「只发 1 次请求且不重试」「挂起期间无重试并在取消后正常收尾」，并且所有请求的上下文里都没有重复的用户消息或残留的失败回显。`test/wake-guard-gate.test.ts` 另覆盖 omit 前不落盘、计数与模式保持、off/abort/cleanup/新 prompt 取消后不复活、以及 `pi.events` 真实适配与 `model_select`/`session_before_switch` 接线。
 
+0.2.5 / Pi 1.7.0：同步宿主的上下文溢出与请求体超限判定，HTTP 413、LiteLLM `Context Window exceeded`、Cerebras 无响应体的 400 错误会放行给原生压缩；`plugin_request_too_large`、`request_too_large_extra` 等较长错误标识、仅在错误正文中提及的 413 不再被误判。上下文长度文案也按宿主要求匹配实际数值，限流排除规则保持不变。依据：[Pi 1.7.0 溢出判定源码](https://github.com/earendil-works/pi/blob/v1.7.0/packages/ai/src/utils/overflow.ts)。
+
+本轮在 Pi 1.7.0 上通过 `npm run typecheck`、5 个相关测试文件的 120 个用例，以及 20 个真实 CLI 场景：基础重试/取消与错误码边界 7 个、自动压缩 5 个、goal 风格 abort 4 个、看门狗门禁 4 个。SDK 用例使用独立临时目录、内存会话，并关闭原生重试，确保验证的是 PVP 而非宿主默认重试。CLI 使用本地 HTTP 模型服务与独立配置，子进程退出、服务关闭并清理临时目录；不代表真实云端供应商可用性。旧版矩阵本轮未复跑，TUI 样式未改动且未做视觉验收。
+
 ```bash
 # 测试当前开发依赖的真实 CLI
 node test/compat-cli.mjs
 node test/retry-after-goal-abort-cli.mjs
-npx tsx test/auto-compact-cli.mjs
+node test/auto-compact-cli.mjs
 node test/wake-guard-cli.mjs
 # 测试另一个已安装版本（目录中需有该版本的 package.json 和依赖）
 node test/compat-cli.mjs /path/to/node_modules/@earendil-works/pi-coding-agent

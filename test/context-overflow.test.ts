@@ -5,6 +5,7 @@ import {
   isPvpContextOverflow,
   PvpController,
   PVP_CONTEXT_OVERFLOW_PATTERNS,
+  type PvpAgentMessage,
 } from "../src/pvp-controller.js";
 
 const proto = AgentSession.prototype as any;
@@ -25,6 +26,17 @@ function setup() {
   return { controller, session };
 }
 
+function failure(errorMessage: string, provider = "pvp-fixture"): Extract<PvpAgentMessage, { role: "assistant" }> {
+  return {
+    role: "assistant", content: [], stopReason: "error", errorMessage,
+    api: "openai-completions", provider, model: "fixture", timestamp: 1,
+    usage: {
+      input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+  };
+}
+
 const OVERFLOW_SAMPLES = [
   "prompt is too long: 213462 tokens > 200000 maximum", // Anthropic
   "Your input exceeds the context window of this model", // [OI]
@@ -34,6 +46,13 @@ const OVERFLOW_SAMPLES = [
   "The input token count (1196265) exceeds the maximum number of tokens allowed (1048575)", // Google
   "prompt too long; exceeded max context length by 12 tokens", // Ollama
   "context_length_exceeded", // generic fallback
+  "request_too_large",
+  '400 {"error":{"code":"request_too_large","message":"Request too large"}}',
+  "Requested token count exceeds the model's maximum context length of 131,072 tokens",
+  "litellm.ContextWindowExceededError: Context Window exceeded for given call.",
+  "The input (200000 tokens) is longer than the model's context length (128000 tokens).",
+  "413 Request exceeds the maximum size",
+  'github-copilot API error (413): {"message":"failed to parse request","code":""}',
 ];
 
 const RETRYABLE_SAMPLES = [
@@ -43,6 +62,12 @@ const RETRYABLE_SAMPLES = [
   "Throttling error: Too many tokens, please wait before trying again.",
   "503 Service Unavailable",
   "socket hang up",
+  "plugin_request_too_large",
+  "request_too_large_extra",
+  "plugin input exceeds maximum context length setting",
+  "input (10 tokens) is longer than the model's context length setting name",
+  "500 upstream mentioned status 413 in the response body",
+  "400 status code (no body)",
 ];
 
 describe("context overflow classification", () => {
@@ -53,6 +78,14 @@ describe("context overflow classification", () => {
   it.each(RETRYABLE_SAMPLES)("keeps %j retryable", (errorMessage) => {
     expect(isPvpContextOverflow({ role: "assistant", stopReason: "error", errorMessage })).toBe(false);
   });
+
+  it.each(["400 (no body)", "400 status code (no body)"])(
+    "treats bodyless %s as overflow only for Cerebras",
+    (errorMessage) => {
+      expect(isPvpContextOverflow(failure(errorMessage, "cerebras"))).toBe(true);
+      expect(isPvpContextOverflow(failure(errorMessage))).toBe(false);
+    }
+  );
 
   it("ignores successful turns and empty messages", () => {
     expect(isPvpContextOverflow({ role: "assistant", stopReason: "stop", errorMessage: "prompt is too long" })).toBe(false);
@@ -66,15 +99,19 @@ describe("context overflow classification", () => {
 });
 
 describe("auto-compaction survives PVP", () => {
-  it("does not classify a context overflow as retryable", () => {
-    const { session } = setup();
-    const overflow = {
-      role: "assistant",
-      stopReason: "error",
-      errorMessage: "prompt is too long: 213462 tokens > 200000 maximum",
-      timestamp: 1,
-    };
+  it.each(OVERFLOW_SAMPLES)("hands %j back to host compaction without retrying", async (errorMessage) => {
+    const { controller, session } = setup();
+    const overflow = failure(errorMessage);
+    session.agent.state.messages.push(overflow);
+    const before = [...session.agent.state.messages];
+    session._omitRecoveryAttempt = vi.fn();
+
+    expect(controller.handleTurnEnd(overflow)).toEqual({ shouldRetry: false, success: false });
     expect(proto._isRetryableError.call(session, overflow)).toBe(false);
+    expect(await proto._prepareRetry.call(session, overflow)).toBe(false);
+    expect(session._omitRecoveryAttempt).not.toHaveBeenCalled();
+    expect(session.agent.state.messages).toEqual(before);
+    expect(controller.currentAttempt).toBe(0);
   });
 
   it("keeps retrying genuine transport failures", () => {
@@ -87,6 +124,23 @@ describe("auto-compaction survives PVP", () => {
       })
     ).toBe(true);
   });
+
+  it.each(RETRYABLE_SAMPLES)(
+    "retries %s instead of handing it to compaction",
+    async (errorMessage) => {
+      const { controller, session } = setup();
+      const message = failure(errorMessage);
+      const user = session.agent.state.messages[0];
+      session.agent.state.messages.push(message);
+      session._omitRecoveryAttempt = vi.fn(() => { session.agent.state.messages = [user]; });
+
+      expect(controller.handleTurnEnd(message)).toEqual({ shouldRetry: true, success: false });
+      expect(proto._isRetryableError.call(session, message)).toBe(true);
+      expect(await proto._prepareRetry.call(session, message)).toBe(true);
+      expect(session.agent.state.messages).toEqual([user]);
+      expect(controller.currentAttempt).toBe(1);
+    }
+  );
 
   it("refuses to prepare a retry for a context overflow and leaves context intact", async () => {
     const { controller, session } = setup();

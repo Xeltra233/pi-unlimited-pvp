@@ -46,7 +46,7 @@ async function seedSession(dir) {
   return file;
 }
 
-async function runScenario(mode, scenario, expectCompaction) {
+async function runScenario(mode, scenario, expectCompaction, overflowMessage = OVERFLOW, errorStatus = 400) {
   const root = await mkdtemp(join(tmpdir(), "pvp-compact-"));
   await mkdir(join(root, "agent"), { recursive: true });
   await writeFile(join(root, "agent", "settings.json"), JSON.stringify({ retry: { enabled: false } }));
@@ -57,8 +57,8 @@ async function runScenario(mode, scenario, expectCompaction) {
     requests++;
     for await (const _c of req) { /* drain */ }
     if (scenario === "overflow" && requests === 1) {
-      res.writeHead(400, { "content-type": "application/json" });
-      res.end(JSON.stringify({ error: { message: OVERFLOW, type: "invalid_request_error" } }));
+      res.writeHead(errorStatus, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message: overflowMessage, type: "invalid_request_error" } }));
       return;
     }
     // "threshold" reports usage above contextWindow - reserveTokens (200000 - 16384).
@@ -87,7 +87,7 @@ async function runScenario(mode, scenario, expectCompaction) {
     } finally { clearTimeout(timer); }
 
     const compactions = stderr.split("\n").filter((l) => l.startsWith("PROBE compacted"));
-    console.log(JSON.stringify({ mode, scenario, code, requests, compactions: compactions.length, compactions }));
+    console.log(JSON.stringify({ mode, scenario, overflowMessage, errorStatus, pid: child.pid, code, requests, compactions: compactions.length, compactions }));
     assert.equal(timedOut, false, "CLI did not settle within 60s");
     assert.match(stderr, new RegExp(`PVP_TEST PVP ${mode.toUpperCase()}`), "real /pvp handler must run");
     assert.equal(code, 0, "turn must succeed");
@@ -107,6 +107,8 @@ async function runScenario(mode, scenario, expectCompaction) {
 // Overflow: PVP must not swallow the error, so pi compacts and retries once.
 await runScenario("on", "overflow", true);
 await runScenario("off", "overflow", true);
+await runScenario("on", "overflow", true, "Request exceeds the maximum size", 413);
+await runScenario("on", "overflow", true, "litellm.ContextWindowExceededError: Context Window exceeded for given call.");
 // Threshold: works in both modes; guards against a fix that only special-cases overflow.
 await runScenario("on", "threshold", true);
 console.log("PASS real CLI: auto-compaction (overflow + threshold) works with PVP on");

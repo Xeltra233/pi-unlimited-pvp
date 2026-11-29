@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   AgentSession,
   createAgentSession,
+  SessionManager,
+  SettingsManager,
   type ExtensionAPI,
   type ExtensionCommandContext,
   type ExtensionContext,
@@ -292,15 +297,25 @@ describe("PVP Extension End-to-End Lifecycle", () => {
     expect(ctx.widgets[PVP_WIDGET_KEY]?.content).toBeUndefined();
   });
 
-  it("verifies real AgentSession integration: retries in place without chat history duplication", async () => {
-    const { api } = createMockExtensionApi();
+  it("verifies real AgentSession integration: retries in place without chat history duplication", async ({ onTestFinished }) => {
+    const root = await mkdtemp(join(tmpdir(), "pvp-sdk-"));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const { api, commands, handlers } = createMockExtensionApi();
     pvpExtension(api);
+    const ctx = createMockContext();
+    onTestFinished(() => handlers.get("session_shutdown")?.[0]?.({ type: "session_shutdown", reason: "quit" }, ctx));
+    await commands.get("pvp").handler("on", ctx);
 
     const result = await createAgentSession({
-      cwd: process.cwd(),
+      cwd: root,
+      agentDir: join(root, "agent"),
+      sessionManager: SessionManager.inMemory(root),
+      settingsManager: SettingsManager.inMemory({ retry: { enabled: false }, compaction: { enabled: false } }),
+      noTools: "all",
       sessionStartEvent: { type: "session_start", reason: "startup" },
     });
     const session = result.session;
+    onTestFinished(() => session.dispose());
     const usage = { input: 10, output: 20, cacheRead: 0, cacheWrite: 0, total: 30 };
 
     // Initial user prompt
