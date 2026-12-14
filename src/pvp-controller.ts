@@ -91,6 +91,7 @@ export const PVP_CONTEXT_OVERFLOW_PATTERNS: RegExp[] = [
   /prompt (?:is )?too long/i,
   /prompt exceeds max length/i,
   /\brequest_too_large\b/i,
+  /decoded body exceeds \d+ bytes/i, // OpenCode Go reports the request size limit as HTTP 400.
   /input is too long for requested model/i,
   /exceeds the context window/i,
   /exceeds (?:the )?(?:model'?s )?maximum context length(?: of [\d,]+ tokens?|\s*\([\d,]+\))/i,
@@ -801,12 +802,10 @@ export function installPvpRetryHook(controller: PvpController, options?: PvpRetr
   const isRetryable = function (this: any, message: any): boolean {
     if (!installed || !controller.enabled) return origIsRetryable.call(this, message);
     if (cancelledRuns.has(this) || this._agentRunAbortRequested || message?.stopReason === "aborted") return false;
-    if (origIsRetryable.call(this, message)) return true;
-    // Context-window exhaustion is recovered by Pi's compaction path
-    // (_checkCompaction → _runAutoCompaction), not by resending the same prompt.
-    // Treating it as retryable is what silently disabled auto-compaction under PVP.
+    // Older hosts may match "Upstream request failed" even when the same error
+    // reports a body size limit. Leave overflows to Pi's compaction path first.
     if (isPvpContextOverflow(message)) return false;
-    return message?.stopReason === "error";
+    return origIsRetryable.call(this, message) || message?.stopReason === "error";
   };
 
   const prepareRetry = async function (this: any, message: any): Promise<boolean> {

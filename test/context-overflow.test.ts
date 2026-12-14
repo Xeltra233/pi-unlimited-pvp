@@ -48,6 +48,7 @@ const OVERFLOW_SAMPLES = [
   "context_length_exceeded", // generic fallback
   "request_too_large",
   '400 {"error":{"code":"request_too_large","message":"Request too large"}}',
+  "400: Upstream request failed: [invalid_request_error] decoded body exceeds 50331648 bytes", // OpenCode Go
   "Requested token count exceeds the model's maximum context length of 131,072 tokens",
   "litellm.ContextWindowExceededError: Context Window exceeded for given call.",
   "The input (200000 tokens) is longer than the model's context length (128000 tokens).",
@@ -60,6 +61,8 @@ const RETRYABLE_SAMPLES = [
   "rate limit exceeded",
   "Too many requests",
   "Throttling error: Too many tokens, please wait before trying again.",
+  "Rate limit exceeded: decoded body exceeds 1024 bytes per second",
+  "decoded body exceeds the configured limit",
   "503 Service Unavailable",
   "socket hang up",
   "plugin_request_too_large",
